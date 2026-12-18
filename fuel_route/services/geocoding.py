@@ -13,14 +13,14 @@ Features:
 """
 
 import logging
+import math
 import os
 import re
 import time
 import threading
-from typing import Dict, Any, Tuple
+from typing import Dict, Any
 
 import requests
-from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from django.db import IntegrityError
 
@@ -42,10 +42,10 @@ MIN_REQUEST_INTERVAL_SECONDS = 1.05
 
 # Contiguous United States (CONUS) bounding box derived from 31,523 CONUS places in
 # the 2024 US Census Bureau Gazetteer (2024_Gaz_place_national.txt, excluding AK, HI, PR, VI, GU, AS, MP):
-#   - Raw Min Latitude:  24.563990° (Key West, FL)      -> padded south by 0.564° to 24.0°
-#   - Raw Max Latitude:  49.347409° (NW Angle, MN)      -> padded north by 0.653° to 50.0°
-#   - Raw Min Longitude: -124.611559° (Cape Alava, WA)  -> padded west by 0.388° to -125.0°
-#   - Raw Max Longitude: -66.989856° (West Quoddy, ME)  -> padded east by 0.490° to -66.5°
+#   - Raw Min Latitude:  24.563990 deg (Key West, FL)      -> padded south by 0.564 deg to 24.0 deg
+#   - Raw Max Latitude:  49.347409 deg (NW Angle, MN)      -> padded north by 0.653 deg to 50.0 deg
+#   - Raw Min Longitude: -124.611559 deg (Cape Alava, WA)  -> padded west by 0.388 deg to -125.0 deg
+#   - Raw Max Longitude: -66.989856 deg (West Quoddy, ME)  -> padded east by 0.490 deg to -66.5 deg
 # Padding (~25-40 miles) ensures coastal highways, islands, peninsulas, and border stations are fully covered.
 CONUS_MIN_LAT = 24.0
 CONUS_MAX_LAT = 50.0
@@ -80,7 +80,7 @@ def _get_user_agent() -> str:
             "GEOCODER_CONTACT_EMAIL is not set in the environment or .env. "
             "A valid, real contact email is strictly required by OpenStreetMap Nominatim's Acceptable Use Policy."
         )
-    return f"SpotterFuelRouteOptimizer/1.0 (contact: {email.strip()})"
+    return f"FuelRouteOptimizer/1.0 (contact: {email.strip()})"
 
 
 def _enforce_rate_limit() -> None:
@@ -123,7 +123,7 @@ def geocode(query: str) -> Dict[str, Any]:
     # 1. Cache-first lookup
     cached_entry = GeocodingCache.objects.filter(normalized_query=cache_key).first()
     if cached_entry:
-        logger.info(f"[GEOCODE CACHE HIT] '{cleaned_query}' retrieved from GeocodingCache (0 external calls)")
+        logger.info("Geocode cache hit for %r", cleaned_query)
         return {
             'latitude': cached_entry.latitude,
             'longitude': cached_entry.longitude,
@@ -131,7 +131,7 @@ def geocode(query: str) -> Dict[str, Any]:
             'cached': True,
         }
 
-    logger.info(f"[GEOCODE OUTBOUND CALL] Querying Nominatim for '{cleaned_query}'...")
+    logger.info("Querying Nominatim geocoder for %r", cleaned_query)
     # 2. Prepare outbound HTTP request
     user_agent = _get_user_agent()
     params = {
@@ -190,8 +190,11 @@ def geocode(query: str) -> Dict[str, Any]:
     try:
         lat = float(result['lat'])
         lon = float(result['lon'])
-    except (KeyError, ValueError) as exc:
+    except (KeyError, TypeError, ValueError) as exc:
         raise GeocoderServiceError("Nominatim response missing valid 'lat'/'lon' coordinates.") from exc
+
+    if not (math.isfinite(lat) and math.isfinite(lon)):
+        raise GeocoderServiceError("Nominatim response returned non-finite coordinates.")
 
     display_name = result.get('display_name', cleaned_query)
 

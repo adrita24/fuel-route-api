@@ -3,9 +3,9 @@ Route Planning & Fuel Optimization Orchestrator Service.
 Coordinates geocoding, OSRM routing, corridor station matching, and fuel stop optimization.
 """
 
-import logging
 from decimal import Decimal
-from typing import Dict, Any, List
+import logging
+from typing import Dict, Any, List, Optional
 
 from django.conf import settings
 from django.db import IntegrityError
@@ -29,12 +29,13 @@ def get_candidate_stations_with_cache(
     Retrieve candidate stations along a route corridor, using StationMatchCache to
     avoid expensive Shapely STRtree spatial projection on repeated identical routes.
     """
+    corridor_miles = float(corridor_miles)
     cache_key = f"{route_key}|{corridor_miles}"
 
     # 1. Cache-first lookup
     cached_entry = StationMatchCache.objects.filter(key=cache_key).first()
     if cached_entry:
-        logger.info(f"[STATION MATCH CACHE HIT] Candidate stations for '{cache_key}' retrieved from StationMatchCache (0 spatial queries)")
+        logger.info("Station match cache hit for %s", cache_key)
         stations = []
         for s in cached_entry.matches:
             st = dict(s)
@@ -42,7 +43,7 @@ def get_candidate_stations_with_cache(
             stations.append(st)
         return stations
 
-    logger.info(f"[STATION MATCH CACHE MISS] Computing spatial corridor matching for '{cache_key}'...")
+    logger.info("Computing spatial corridor matching for %s", cache_key)
     # 2. Run spatial matching
     matched = get_candidate_stations_along_route(
         route_geometry=route_geometry,
@@ -69,7 +70,13 @@ def get_candidate_stations_with_cache(
     return matched
 
 
-def plan_fuel_route(start_query: str, finish_query: str) -> Dict[str, Any]:
+def plan_fuel_route(
+    start_query: str,
+    finish_query: str,
+    mpg: Optional[float] = None,
+    max_range_miles: Optional[float] = None,
+    corridor_miles: Optional[float] = None,
+) -> Dict[str, Any]:
     """
     Execute the end-to-end fuel route optimization pipeline:
       1. Forward geocode start and finish locations (OSM Nominatim)
@@ -77,42 +84,6 @@ def plan_fuel_route(start_query: str, finish_query: str) -> Dict[str, Any]:
       3. Discover and project fuel stations within the route corridor (Shapely + SQL)
       4. Compute minimum-cost fuel stops (Greedy Lookahead Optimizer)
       5. Assemble structured response
-
-    Returns:
-      {
-        'route': {
-          'start': str,
-          'finish': str,
-          'distance_miles': float,
-          'duration_seconds': float,
-          'duration_formatted': str,
-          'geometry': dict  # GeoJSON LineString
-        },
-        'fuel_summary': {
-          'total_gallons': float,
-          'total_fuel_cost': float,
-          'stops_count': int,
-          'vehicle': {...}
-        },
-        'fuel_stops': [
-          {
-            'stop_number': int,
-            'opis_id': int,
-            'name': str,
-            'address': str,
-            'city': str,
-            'state': str,
-            'latitude': float,
-            'longitude': float,
-            'precision': str,
-            'geocode_source': str,
-            'distance_from_start_miles': float,
-            'gallons_pumped': float,
-            'price_per_gallon': float,
-            'cost': float
-          }, ...
-        ]
-      }
     """
     # 1. Forward Geocoding
     start_geo = geocode(start_query)
@@ -131,18 +102,35 @@ def plan_fuel_route(start_query: str, finish_query: str) -> Dict[str, Any]:
         start_geo['latitude'], start_geo['longitude'],
         finish_geo['latitude'], finish_geo['longitude']
     )
-    corridor_miles = getattr(settings, 'ROUTE_CORRIDOR_MILES', 10.0)
+    effective_corridor = (
+        float(corridor_miles)
+        if corridor_miles is not None
+        else float(getattr(settings, 'ROUTE_CORRIDOR_MILES', 10.0))
+    )
     candidate_stations = get_candidate_stations_with_cache(
         route_key=route_key,
         route_geometry=route_data['geometry'],
         osrm_distance_miles=route_data['distance_miles'],
-        corridor_miles=corridor_miles
+        corridor_miles=effective_corridor
     )
 
     # 4. Fuel Stop Optimization
+    default_mpg = float(getattr(settings, 'MPG', 10.0))
+    default_range = float(getattr(settings, 'MAX_RANGE_MILES', 500.0))
+    effective_mpg = float(mpg) if mpg is not None else default_mpg
+    effective_range = float(max_range_miles) if max_range_miles is not None else default_range
+
+    if mpg is None and max_range_miles is None:
+        effective_tank = getattr(settings, 'TANK_CAPACITY_GALLONS', None)
+    else:
+        effective_tank = effective_range / effective_mpg
+
     fuel_stops, fuel_summary = optimize_fuel_stops(
         total_route_miles=route_data['distance_miles'],
-        candidate_stations=candidate_stations
+        candidate_stations=candidate_stations,
+        max_range_miles=effective_range,
+        mpg=effective_mpg,
+        tank_capacity_gallons=effective_tank,
     )
 
     # 5. Format human-friendly duration

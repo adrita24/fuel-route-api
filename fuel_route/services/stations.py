@@ -1,25 +1,26 @@
 """
-Station Matching Service along Driving Routes (Phase 3).
+Station Matching Service along Driving Routes.
 
 Features:
   - Single SQL Bounding-Box Range Scan using the composite index on (latitude, longitude).
-    Reduces 6,600+ database records to ~50-300 corridor candidates with zero N+1 queries.
-    Uses latitude-adjusted longitude buffer (accounting for high latitudes up to 49°N+).
-  - Shapely STRtree Spatial Indexing: High-performance R-Tree index over route segments.
+    Reduces 6,600+ database records to corridor candidates with zero N+1 queries.
+    Uses latitude-adjusted longitude buffer (accounting for high latitudes up to 49 deg N+).
+  - Vectorized Shapely STRtree Spatial Indexing over route segments.
   - Per-Segment Local Metric Projection: Projects each station onto its nearest highway segment
     using the segment's local Cartesian coordinates. This eliminates the longitude distortion of
-    a single global projection, achieving < 0.01% error even across 2,800-mile transcontinental routes.
+    a single global projection across transcontinental routes.
   - OSRM Distance Scaling: Segment cumulative distances are calibrated to match OSRM's authoritative
     odometer miles, ensuring stations map accurately to odometer mile markers.
   - Corridor Filtering: Filters candidates by perpendicular detour distance (<= ROUTE_CORRIDOR_MILES).
 """
 
+from collections import defaultdict
 import math
 from typing import List, Dict, Any, Tuple
 
 from django.conf import settings
+import shapely
 from shapely import STRtree
-from shapely.geometry import Point, LineString
 
 from fuel_route.models import FuelStation
 
@@ -34,6 +35,7 @@ def haversine_miles(lat1: float, lon1: float, lat2: float, lon2: float) -> float
     dp = math.radians(lat2 - lat1)
     dl = math.radians(lon2 - lon1)
     a = math.sin(dp / 2.0) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2.0) ** 2
+    a = min(1.0, max(0.0, a))
     return R_EARTH_MILES * 2.0 * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
 
 
@@ -98,8 +100,11 @@ def get_candidate_stations_along_route(
     if corridor_miles is None:
         corridor_miles = getattr(settings, 'ROUTE_CORRIDOR_MILES', 10.0)
 
+    if not isinstance(route_geometry, dict) or osrm_distance_miles < 0:
+        return []
+
     raw_coords = route_geometry.get('coordinates', [])
-    if len(raw_coords) < 2:
+    if not isinstance(raw_coords, list) or len(raw_coords) < 2:
         return []
 
     # 1. Compute Route Envelope in WGS84
@@ -147,28 +152,37 @@ def get_candidate_stations_along_route(
     scale_factor = (osrm_distance_miles / total_haversine) if total_haversine > 0 else 1.0
     cum_scaled_miles = [d * scale_factor for d in cum_haversine]
 
-    # 4. Build Shapely STRtree for Fast Segment Lookup
-    segment_geoms = [
-        LineString([raw_coords[i], raw_coords[i + 1]])
+    # 4. Build Vectorized Shapely STRtree for Fast Segment Lookup
+    segment_geoms = shapely.linestrings([
+        (raw_coords[i], raw_coords[i + 1])
         for i in range(len(raw_coords) - 1)
-    ]
+    ])
     tree = STRtree(segment_geoms)
 
-    # 5. Project Each Candidate Station using Segment-Local Metric Projection
-    matched_stations = []
-    # Degree buffer for candidate segment search around station
-    search_buf_deg = max(delta_lat, delta_lon)
+    # 5. Batch-query candidate segment boxes and project using Segment-Local Metric Projection
+    station_boxes = [
+        shapely.box(
+            s['longitude'] - delta_lon,
+            s['latitude'] - delta_lat,
+            s['longitude'] + delta_lon,
+            s['latitude'] + delta_lat,
+        )
+        for s in candidate_stations
+    ]
+    station_hit_indices, segment_hit_indices = tree.query(station_boxes)
 
-    for station in candidate_stations:
+    candidate_segments_by_station: Dict[int, List[int]] = defaultdict(list)
+    for st_idx, seg_idx in zip(station_hit_indices.tolist(), segment_hit_indices.tolist()):
+        candidate_segments_by_station[st_idx].append(seg_idx)
+
+    matched_stations = []
+    for st_idx, station in enumerate(candidate_stations):
+        nearby_indices = candidate_segments_by_station.get(st_idx)
+        if not nearby_indices:
+            continue
+
         st_lon = station['longitude']
         st_lat = station['latitude']
-        st_pt = Point(st_lon, st_lat)
-
-        # Query candidate segments in the spatial tree near the station
-        nearby_indices = tree.query(st_pt.buffer(search_buf_deg))
-        if len(nearby_indices) == 0:
-            # Fallback to nearest segment in tree
-            nearby_indices = [tree.nearest(st_pt)]
 
         # Evaluate candidate segments using local metric projection to find best projection
         best_cross_track = float('inf')

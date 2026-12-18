@@ -137,7 +137,7 @@ class TestStationsService:
     def test_high_latitude_longitude_buffer(self):
         """
         Verify high-latitude longitude expansion:
-        At lat 48.5°N (near Canada border, North Dakota):
+        At lat 48.5 deg N (near Canada border, North Dakota):
         cos(48.5 deg) ~ 0.662.
         1 degree lon = 69.0 * 0.662 = 45.7 miles.
         A station 8.0 miles east of the route requires delta_lon = 8.0 / 45.7 = 0.175 deg lon.
@@ -222,3 +222,8 @@ class TestStationsService:
         assert matched_ids == [8002, 8003, 8001]
         distances = [s['distance_from_start_miles'] for s in matched]
         assert distances == sorted(distances)
+
+    def test_haversine_antipodal_domain_safety(self):
+        from fuel_route.services.stations import haversine_miles
+        dist = haversine_miles(0.0, 0.0, 0.0, 180.0)
+        assert dist == pytest.approx(12436.8, abs=5.0)

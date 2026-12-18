@@ -11,8 +11,9 @@ Features:
 """
 
 import logging
+import math
 import os
-from typing import Dict, Any, Tuple
+from typing import Dict, Any
 
 import requests
 from django.db import IntegrityError
@@ -60,7 +61,7 @@ def get_route(start_lat: float, start_lon: float, end_lat: float, end_lon: float
     """
     # 1. Validate coordinate inputs
     for name, val in [('start_lat', start_lat), ('start_lon', start_lon), ('end_lat', end_lat), ('end_lon', end_lon)]:
-        if val is None or not isinstance(val, (int, float)):
+        if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
             raise InvalidInputError(f"Coordinate parameter '{name}' must be a valid number.")
 
     start_lat, start_lon = float(start_lat), float(start_lon)
@@ -80,7 +81,7 @@ def get_route(start_lat: float, start_lon: float, end_lat: float, end_lon: float
     route_key = make_route_key(start_lat, start_lon, end_lat, end_lon)
     cached_entry = RouteCache.objects.filter(route_key=route_key).first()
     if cached_entry:
-        logger.info(f"[ROUTING CACHE HIT] Route '{route_key}' retrieved from RouteCache (0 external calls)")
+        logger.info("Route cache hit for %s", route_key)
         return {
             'distance_miles': cached_entry.distance_miles,
             'duration_seconds': cached_entry.duration_seconds,
@@ -88,7 +89,7 @@ def get_route(start_lat: float, start_lon: float, end_lat: float, end_lon: float
             'cached': True,
         }
 
-    logger.info(f"[ROUTING OUTBOUND CALL] Querying OSRM for route '{route_key}'...")
+    logger.info("Querying OSRM routing engine for %s", route_key)
     # 4. Outbound OSRM HTTP request
     base_url = os.getenv('OSRM_BASE_URL', DEFAULT_OSRM_BASE_URL).rstrip('/')
     # Note: OSRM strictly expects coordinates in longitude,latitude order!
@@ -111,6 +112,9 @@ def get_route(start_lat: float, start_lon: float, end_lat: float, end_lon: float
         ) from exc
 
     # 5. Handle HTTP status codes
+    if response.status_code == 429:
+        raise RoutingServiceError("OSRM routing engine rate limit exceeded (HTTP 429).")
+
     if response.status_code >= 500:
         raise RoutingServiceError(
             f"OSRM routing server returned an error (HTTP {response.status_code})."
@@ -119,6 +123,10 @@ def get_route(start_lat: float, start_lon: float, end_lat: float, end_lon: float
     try:
         data = response.json()
     except Exception as exc:
+        if response.status_code != 200:
+            raise RoutingServiceError(
+                f"OSRM routing server returned HTTP {response.status_code}."
+            ) from exc
         raise RoutingServiceError("Failed to parse OSRM routing engine JSON response.") from exc
 
     osrm_code = data.get('code')
@@ -127,17 +135,22 @@ def get_route(start_lat: float, start_lon: float, end_lat: float, end_lon: float
             f"No driving route found between ({start_lat:.4f}, {start_lon:.4f}) and ({end_lat:.4f}, {end_lon:.4f})."
         )
 
-    if osrm_code != 'Ok' or not data.get('routes'):
+    if response.status_code != 200 or osrm_code != 'Ok' or not data.get('routes'):
         raise RoutingServiceError(
-            f"OSRM routing failed with status code '{osrm_code}': {data.get('message', 'No details')}."
+            f"OSRM routing failed (HTTP {response.status_code}, code '{osrm_code}'): {data.get('message', 'No details')}."
         )
 
     # 6. Parse route details
-    best_route = data['routes'][0]
-    distance_meters = float(best_route['distance'])
-    distance_miles = round(distance_meters * METERS_TO_MILES, 2)
-    duration_seconds = round(float(best_route['duration']), 1)
-    geometry = best_route.get('geometry', {})
+    try:
+        best_route = data['routes'][0]
+        distance_meters = float(best_route['distance'])
+        distance_miles = round(distance_meters * METERS_TO_MILES, 2)
+        duration_seconds = round(float(best_route['duration']), 1)
+        geometry = best_route.get('geometry')
+        if not isinstance(geometry, dict) or not isinstance(geometry.get('coordinates'), list):
+            raise ValueError("Invalid geometry payload")
+    except (IndexError, KeyError, TypeError, ValueError) as exc:
+        raise RoutingServiceError("OSRM response missing valid route metrics or geometry.") from exc
 
     # 7. Save successful result to cache (concurrency-safe race handling)
     try:

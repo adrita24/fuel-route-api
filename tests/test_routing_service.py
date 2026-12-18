@@ -85,6 +85,15 @@ class TestRoutingService:
         with pytest.raises(InvalidInputError, match="must be a valid number"):
             get_route("not_a_number", -97.7431, 32.7767, -96.7970)
 
+        with pytest.raises(InvalidInputError, match="must be a valid number"):
+            get_route(True, -97.7431, 32.7767, -96.7970)
+
+        with pytest.raises(InvalidInputError, match="must be a valid number"):
+            get_route(float('nan'), -97.7431, 32.7767, -96.7970)
+
+        with pytest.raises(InvalidInputError, match="must be a valid number"):
+            get_route(float('inf'), -97.7431, 32.7767, -96.7970)
+
     def test_get_route_non_us_coordinates(self):
         # Origin outside CONUS (e.g. London, UK)
         with pytest.raises(NonUSLocationError, match="outside the contiguous United States"):
@@ -112,6 +121,23 @@ class TestRoutingService:
         assert not RouteCache.objects.filter(route_key=key).exists()
 
     @patch('requests.get')
+    def test_get_route_rate_limited_and_malformed_payload(self, mock_get):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 429
+        mock_get.return_value = mock_resp
+
+        with pytest.raises(RoutingServiceError, match="429"):
+            get_route(30.2672, -97.7431, 32.7767, -96.7970)
+
+        mock_bad = MagicMock()
+        mock_bad.status_code = 200
+        mock_bad.json.return_value = {'code': 'Ok', 'routes': [{'distance': 100.0, 'duration': 10.0}]}
+        mock_get.return_value = mock_bad
+
+        with pytest.raises(RoutingServiceError, match="missing valid route metrics or geometry"):
+            get_route(30.2672, -97.7431, 32.7767, -96.7970)
+
+    @patch('requests.get')
     def test_get_route_timeout(self, mock_get):
         mock_get.side_effect = requests.exceptions.Timeout("Read timeout")
 
@@ -120,6 +146,23 @@ class TestRoutingService:
 
         key = make_route_key(30.2672, -97.7431, 32.7767, -96.7970)
         assert not RouteCache.objects.filter(route_key=key).exists()
+
+    @patch('requests.get')
+    def test_get_route_rate_limited_and_malformed_payload(self, mock_get):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 429
+        mock_get.return_value = mock_resp
+
+        with pytest.raises(RoutingServiceError, match="429"):
+            get_route(30.2672, -97.7431, 32.7767, -96.7970)
+
+        mock_bad = MagicMock()
+        mock_bad.status_code = 200
+        mock_bad.json.return_value = {'code': 'Ok', 'routes': [{'distance': 100.0, 'duration': 10.0}]}
+        mock_get.return_value = mock_bad
+
+        with pytest.raises(RoutingServiceError, match="missing valid route metrics or geometry"):
+            get_route(30.2672, -97.7431, 32.7767, -96.7970)
 
     @patch('requests.get')
     def test_get_route_server_error(self, mock_get):
@@ -132,3 +175,20 @@ class TestRoutingService:
 
         key = make_route_key(30.2672, -97.7431, 32.7767, -96.7970)
         assert not RouteCache.objects.filter(route_key=key).exists()
+
+    @patch('requests.get')
+    def test_get_route_rate_limited_and_malformed_payload(self, mock_get):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 429
+        mock_get.return_value = mock_resp
+
+        with pytest.raises(RoutingServiceError, match="429"):
+            get_route(30.2672, -97.7431, 32.7767, -96.7970)
+
+        mock_bad = MagicMock()
+        mock_bad.status_code = 200
+        mock_bad.json.return_value = {'code': 'Ok', 'routes': [{'distance': 100.0, 'duration': 10.0}]}
+        mock_get.return_value = mock_bad
+
+        with pytest.raises(RoutingServiceError, match="missing valid route metrics or geometry"):
+            get_route(30.2672, -97.7431, 32.7767, -96.7970)

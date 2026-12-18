@@ -368,3 +368,88 @@ class TestRouteAPIView:
         assert res.status_code == status.HTTP_429_TOO_MANY_REQUESTS
         data = res.json()
         assert data["error"]["code"] == "GEOCODER_RATE_LIMITED"
+
+    @patch("requests.get")
+    def test_optional_vehicle_and_corridor_overrides(self, mock_get, api_client, sample_stations):
+        """Asserts optional mpg, max_range_miles, and corridor_miles customize optimization."""
+        start_coords = (-94.5000, 33.0000)
+        end_coords = (-89.5000, 35.5000)
+
+        def side_effect(url, *args, **kwargs):
+            if "search" in url:
+                q = kwargs.get("params", {}).get("q", "")
+                if "Texarkana" in q:
+                    return _make_geo_response(start_coords[1], start_coords[0], "Texarkana, TX, USA")
+                return _make_geo_response(end_coords[1], end_coords[0], "Memphis, TN, USA")
+            return _make_osrm_response(start_coords, end_coords, distance_miles=600.0)
+
+        mock_get.side_effect = side_effect
+
+        payload = {
+            "start": "Texarkana, TX",
+            "finish": "Memphis, TN",
+            "mpg": 8.0,
+            "max_range_miles": 400.0,
+            "corridor_miles": 15.0,
+        }
+        res = api_client.post(self.ROUTE_URL, payload, format="json")
+        assert res.status_code == status.HTTP_200_OK
+        summary = res.json()["fuel_summary"]
+        assert summary["vehicle"] == {
+            "mpg": 8.0,
+            "max_range_miles": 400.0,
+            "tank_capacity_gallons": 50.0,
+        }
+        assert summary["gallons_consumed"] == pytest.approx(75.0)
+        assert "50-gallon tank" in summary["starting_tank_note"]
+
+    def test_invalid_vehicle_override_and_malformed_requests(self, api_client):
+        """Asserts uniform error responses for invalid overrides, types, JSON, and HTTP methods."""
+        res_neg = api_client.post(
+            self.ROUTE_URL,
+            {"start": "Austin, TX", "finish": "Dallas, TX", "mpg": -5},
+            format="json",
+        )
+        assert res_neg.status_code == status.HTTP_400_BAD_REQUEST
+        assert res_neg.json()["error"]["code"] == "MISSING_INPUT"
+
+        res_bool = api_client.post(
+            self.ROUTE_URL,
+            {"start": True, "finish": "Dallas, TX"},
+            format="json",
+        )
+        assert res_bool.status_code == status.HTTP_400_BAD_REQUEST
+        assert res_bool.json()["error"]["code"] == "MISSING_INPUT"
+
+        res_bad_json = api_client.post(
+            self.ROUTE_URL,
+            data="{invalid json",
+            content_type="application/json",
+        )
+        assert res_bad_json.status_code == status.HTTP_400_BAD_REQUEST
+        assert res_bad_json.json()["error"]["code"] == "INVALID_INPUT"
+
+        res_get = api_client.get(self.ROUTE_URL)
+        assert res_get.status_code == status.HTTP_405_METHOD_NOT_ALLOWED
+        assert res_get.json()["error"]["code"] == "METHOD_NOT_ALLOWED"
+
+
+@pytest.mark.django_db
+class TestHealthCheckView:
+    HEALTH_URL = "/api/v1/health/"
+
+    def test_health_check_ok(self, api_client, sample_stations):
+        res = api_client.get(self.HEALTH_URL)
+        assert res.status_code == status.HTTP_200_OK
+        assert res.json() == {
+            "status": "ok",
+            "database": "connected",
+            "stations_loaded": 3,
+        }
+
+    def test_health_check_db_error_returns_503(self, api_client):
+        from django.db import DatabaseError
+        with patch("fuel_route.views.FuelStation.objects.count", side_effect=DatabaseError("db down")):
+            res = api_client.get(self.HEALTH_URL)
+        assert res.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+        assert res.json()["status"] == "degraded"

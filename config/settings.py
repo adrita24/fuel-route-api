@@ -1,10 +1,10 @@
 """
-Django settings for the Fuel Route Optimization project.
-Built with Django 6.1.1 and Django REST Framework.
+Django settings for the Fuel Route Optimizer service.
 """
 
 import os
 from pathlib import Path
+from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -13,7 +13,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / '.env')
 
 # Security settings
-SECRET_KEY = os.getenv('SECRET_KEY', 'django-insecure-spotter-fuel-route-opt-phase1-dev-key')
+SECRET_KEY = os.getenv('SECRET_KEY', 'django-insecure-fuel-route-local-dev-key')
 DEBUG = os.getenv('DEBUG', 'True').lower() in ('true', '1', 'yes')
 ALLOWED_HOSTS = [h.strip() for h in os.getenv('ALLOWED_HOSTS', 'localhost,127.0.0.1').split(',') if h.strip()]
 
@@ -59,11 +59,7 @@ TEMPLATES = [
 WSGI_APPLICATION = 'config.wsgi.application'
 ASGI_APPLICATION = 'config.asgi.application'
 
-# ==============================================================================
-# Database Configuration
-# ==============================================================================
-# Strict database setup: PostgreSQL is required by default.
-# Only falls back to SQLite if USE_SQLITE=1 is explicitly set (for tests only).
+# Database configuration (PostgreSQL by default; SQLite only when USE_SQLITE=1)
 USE_SQLITE = os.getenv('USE_SQLITE', '0').lower() in ('1', 'true', 'yes')
 
 if USE_SQLITE:
@@ -74,8 +70,6 @@ if USE_SQLITE:
         }
     }
 else:
-    from django.core.exceptions import ImproperlyConfigured
-
     DB_NAME = os.getenv('DB_NAME')
     DB_USER = os.getenv('DB_USER')
     DB_PASSWORD = os.getenv('DB_PASSWORD')
@@ -132,19 +126,20 @@ REST_FRAMEWORK = {
     'EXCEPTION_HANDLER': 'fuel_route.handlers.custom_exception_handler',
 }
 
-# ==============================================================================
-# Vehicle & Route Optimization Configuration (Phase 1 Settings)
-# ==============================================================================
+# Vehicle and route optimization defaults
 MPG = float(os.getenv('MPG', '10'))
 MAX_RANGE_MILES = float(os.getenv('MAX_RANGE_MILES', '500'))
-# Derived: MAX_RANGE_MILES / MPG unless explicitly specified
 _default_tank = (MAX_RANGE_MILES / MPG) if MPG > 0 else 50.0
 TANK_CAPACITY_GALLONS = float(os.getenv('TANK_CAPACITY_GALLONS', str(_default_tank)))
 ROUTE_CORRIDOR_MILES = float(os.getenv('ROUTE_CORRIDOR_MILES', '10'))
 
-# ==============================================================================
-# Logging Configuration
-# ==============================================================================
+if MPG <= 0 or MAX_RANGE_MILES <= 0 or TANK_CAPACITY_GALLONS <= 0 or ROUTE_CORRIDOR_MILES <= 0:
+    raise ImproperlyConfigured(
+        "Vehicle and corridor settings (MPG, MAX_RANGE_MILES, TANK_CAPACITY_GALLONS, ROUTE_CORRIDOR_MILES) "
+        "must all be positive numbers."
+    )
+
+# Logging configuration
 LOGGING = {
     'version': 1,
     'disable_existing_loggers': False,

@@ -189,3 +189,19 @@ class TestStationMatchCache:
         # Cache must be completely wiped
         assert StationMatchCache.objects.count() == 0
         assert "StationMatchCache rows cleared: 2" in output
+
+    def test_planner_honors_django_vehicle_settings(
+        self, mock_geo_and_routing, sample_corridor_stations, monkeypatch
+    ):
+        """Asserts that plan_fuel_route reads MPG, MAX_RANGE_MILES, and TANK_CAPACITY_GALLONS from settings."""
+        monkeypatch.setattr(settings, "MPG", 8.0)
+        monkeypatch.setattr(settings, "MAX_RANGE_MILES", 400.0)
+        monkeypatch.setattr(settings, "TANK_CAPACITY_GALLONS", 50.0)
+
+        res = plan_fuel_route("Start Point", "Finish Point")
+        assert res["fuel_summary"]["vehicle"] == {
+            "mpg": 8.0,
+            "max_range_miles": 400.0,
+            "tank_capacity_gallons": 50.0,
+        }
+        assert res["fuel_summary"]["gallons_consumed"] == pytest.approx(75.0)

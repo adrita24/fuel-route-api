@@ -73,7 +73,6 @@ class RouteNotFeasibleError(ServiceException):
 
 
 class RoutingTimeoutError(ServiceException):
-
     """Raised when the routing engine HTTP request times out."""
     error_code = "ROUTING_TIMEOUT"
     http_status = 504

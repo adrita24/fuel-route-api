@@ -1,7 +1,6 @@
 import csv
 import os
 from decimal import Decimal
-from pathlib import Path
 from typing import Dict, Any
 
 from django.core.management.base import BaseCommand, CommandError
@@ -20,7 +19,7 @@ class Command(BaseCommand):
         parser.add_argument(
             '--fuel-csv',
             type=str,
-            default=str(settings.BASE_DIR / 'fuel-prices-for-be-assessment.csv'),
+            default=str(settings.BASE_DIR / 'data' / 'fuel_prices.csv'),
             help="Path to the raw fuel prices CSV file."
         )
         parser.add_argument(
@@ -104,6 +103,9 @@ class Command(BaseCommand):
                 except (ValueError, ArithmeticError):
                     continue
 
+                if price <= Decimal('0'):
+                    continue
+
                 if opis_id not in stations_by_opis:
                     stations_by_opis[opis_id] = {
                         'opis_id': opis_id,
@@ -140,13 +142,12 @@ class Command(BaseCommand):
                 precision=c['precision']
             ))
 
-        # 5. Idempotent upsert via bulk_create with update_conflicts
+        # 5. Atomic upsert and StationMatchCache invalidation
         target_ids = [s.opis_id for s in station_objects]
         existing_ids = set(FuelStation.objects.filter(opis_id__in=target_ids).values_list('opis_id', flat=True))
         imported_count = len(station_objects) - len(existing_ids)
         updated_count = len(existing_ids)
 
-        # 5. Atomic transaction: upsert station objects and invalidate StationMatchCache
         with transaction.atomic():
             if station_objects:
                 FuelStation.objects.bulk_create(
@@ -160,7 +161,6 @@ class Command(BaseCommand):
                     batch_size=1000
                 )
 
-            # 6. Invalidate StationMatchCache (station prices/locations may have updated)
             cleared_count, _ = StationMatchCache.objects.all().delete()
 
         # 7. Print structured summary

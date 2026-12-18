@@ -1,7 +1,7 @@
 import pytest
 from decimal import Decimal
 from fuel_route.services.optimizer import optimize_fuel_stops
-from fuel_route.services.exceptions import RouteNotFeasibleError
+from fuel_route.services.exceptions import InvalidInputError, RouteNotFeasibleError
 
 class TestOptimizer:
     def test_short_route_under_max_range(self):
@@ -14,7 +14,12 @@ class TestOptimizer:
         assert stops == []
         assert summary['stops_count'] == 0
         assert summary['total_gallons'] == 0.0
+        assert summary['gallons_purchased'] == 0.0
+        assert summary['gallons_consumed'] == 35.0
         assert summary['total_fuel_cost'] == 0.0
+        assert 'starting_tank_note' in summary
+        assert summary['corridor_stats']['stations_evaluated'] == 2
+        assert summary['corridor_stats']['min_price'] == 3.10
 
     def test_exactly_max_range_route(self):
         """Route exactly equal to 500 miles completes on initial full tank with 0 stops."""
@@ -194,3 +199,22 @@ class TestOptimizer:
         # Total distance driven after initial 500 miles = 2300 miles -> 230 gallons needed
         assert summary['total_gallons'] == pytest.approx(230.0, abs=0.5)
         assert summary['total_fuel_cost'] > 0.0
+
+    def test_invalid_vehicle_parameters_raise(self):
+        with pytest.raises(InvalidInputError):
+            optimize_fuel_stops(total_route_miles=300.0, candidate_stations=[], mpg=0.0)
+        with pytest.raises(InvalidInputError):
+            optimize_fuel_stops(total_route_miles=300.0, candidate_stations=[], max_range_miles=-100.0)
+        with pytest.raises(InvalidInputError):
+            optimize_fuel_stops(total_route_miles=300.0, candidate_stations=[], tank_capacity_gallons=0.0)
+
+    def test_corridor_savings_calculation(self):
+        stations = [
+            {'opis_id': 1, 'name': 'Expensive', 'distance_from_start_miles': 300.0, 'retail_price': 4.00},
+            {'opis_id': 2, 'name': 'Cheap', 'distance_from_start_miles': 450.0, 'retail_price': 3.00},
+        ]
+        _, summary = optimize_fuel_stops(total_route_miles=700.0, candidate_stations=stations)
+        # 20 gal bought at $3.00 = $60.00; corridor avg is $3.50 -> 20 * 3.50 = $70.00 -> savings = $10.00
+        assert summary['corridor_stats']['stations_evaluated'] == 2
+        assert summary['corridor_stats']['avg_price'] == 3.5
+        assert summary['corridor_stats']['estimated_savings_vs_avg'] == 10.0

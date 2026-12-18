@@ -1,21 +1,24 @@
 """
 Create PostgreSQL database for Fuel Route Optimizer.
-Safely connects to the default 'postgres' maintenance database and executes
-CREATE DATABASE if the target database does not already exist.
+Connects to the maintenance 'postgres' database and creates the configured
+DB_NAME database if it does not already exist.
 """
 import os
+from pathlib import Path
 import sys
+
 import psycopg
 from psycopg import sql
 from dotenv import load_dotenv
 
-load_dotenv()
+BASE_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(BASE_DIR / '.env')
 
 db_name = os.getenv("DB_NAME", "fuel_route")
 user = os.getenv("DB_USER", "postgres")
 password = os.getenv("DB_PASSWORD", "")
 host = os.getenv("DB_HOST", "localhost")
-port = os.getenv("DB_PORT", "5433")
+port = os.getenv("DB_PORT", "5432")
 
 print(f"Connecting to PostgreSQL (host={host}, port={port}, user={user}, maintenance_db=postgres)...")
 try:
@@ -25,7 +28,7 @@ try:
         password=password,
         host=host,
         port=port,
-        autocommit=True
+        autocommit=True,
     )
     with conn.cursor() as cur:
         cur.execute("SELECT 1 FROM pg_database WHERE datname = %s;", (db_name,))
@@ -35,6 +38,6 @@ try:
         else:
             print(f"Database '{db_name}' already exists.")
     conn.close()
-except Exception as e:
-    print(f"Error connecting or creating database: {e}", file=sys.stderr)
+except Exception as exc:
+    print(f"Error connecting or creating database: {exc}", file=sys.stderr)
     sys.exit(1)
